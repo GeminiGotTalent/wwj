@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Claw Machine</title>
+<meta name="claude:search" content="A 3D claw machine game with soft plush dolls. Drag to rotate, move the claw and drop it to win prizes. A built-in console changes tokens, machine size, claw strength and lets you upload your own GLB doll models and textures. Similar to a UFO catcher arcade game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--bg:#1a1230;--fg:#f3eefc;--pn:#2a1f48;--ac:#ff5fa2;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:13px system-ui,sans-serif;overflow:hidden}
+#c{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:fixed;left:12px;top:calc(env(safe-area-inset-top,0px) + 10px);font-size:15px;line-height:1.6}
+#msg{position:fixed;left:50%;top:14%;transform:translateX(-50%);font-size:22px;font-weight:700;color:var(--ac);text-shadow:0 2px 8px #000;pointer-events:none;text-align:center}
+#pad{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button,select,input{font:inherit}
+button{background:var(--pn);color:var(--fg);border:1px solid #6a55a0;border-radius:10px;padding:10px 14px;cursor:pointer;user-select:none;touch-action:none}
+button.b{background:var(--ac);border-color:var(--ac);color:#200;font-weight:700}
+#con{position:fixed;right:0;top:0;bottom:0;width:290px;max-width:85vw;background:#150f26ee;padding:10px;overflow:auto;transform:translateX(100%);transition:.2s;box-sizing:border-box}
+#con.on{transform:none}
+#con label{display:block;margin:7px 0 2px}#con input[type=range]{width:100%}
+#con h4{margin:12px 0 4px;color:var(--ac)}
+#tg{position:fixed;right:10px;top:calc(env(safe-area-inset-top,0px) + 10px);z-index:5}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="hud"></div><div id="msg"></div>
+<button id="tg">⚙ Console (`)</button>
+<div id="pad">
+ <button data-k="l">◀</button><button data-k="u">▲</button><button data-k="d">▼</button><button data-k="r">▶</button>
+ <button class="b" id="drop">DROP (Space)</button><button id="coin">+ Coin (C)</button>
+</div>
+<div id="con"></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+/* ============ CONFIG: edit defaults here, or live in the console ============ */
+const DEF={tokens:5,cost:1,W:6,D:6,H:8,dollSize:1,dollCount:14,
+ strongMode:'random',strongChance:.15,strongEveryN:5,gripWeak:.35,gripStrong:.95,slipChance:.3,
+ moveSpeed:3,dropSpeed:3,gravity:20,softness:.6,furColor:'#c98b5a',rainbow:true,softMat:true,
+ modelUrls:[] /* e.g. ['assets/bunny.glb'] when hosted on your own blog */};
+/* [key,label,min,max,step,live?] live = no restart needed */
+const S=[['tokens','Tokens',0,99,1,1],['cost','Tokens per catch',0,10,1,1],
+ ['W','Machine width',4,12,.5],['D','Machine length',4,12,.5],['H','Machine height',5,14,.5],
+ ['dollSize','Doll size',.5,2,.1],['dollCount','Doll count',1,40,1],
+ ['strongChance','Strong chance (random)',0,1,.01,1],['strongEveryN','Strong every N catches',1,30,1,1],
+ ['gripWeak','Weak grip success',0,1,.05,1],['gripStrong','Strong grip success',0,1,.05,1],['slipChance','Weak slip chance',0,1,.05,1],
+ ['moveSpeed','Claw move speed',1,8,.5,1],['dropSpeed','Claw drop speed',1,8,.5,1],
+ ['gravity','Gravity',5,40,1,1],['softness','Softness (squish)',0,1.5,.05,1]];
+let CFG=Object.assign({},DEF);
+try{Object.assign(CFG,JSON.parse(localStorage.getItem('claw3d')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('claw3d',JSON.stringify(CFG))}catch(e){}};
+
+const $=s=>document.querySelector(s);
+const R=new THREE.WebGLRenderer({canvas:$('#c'),antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.outputEncoding=THREE.sRGBEncoding;
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x1a1230);
+const cam=new THREE.PerspectiveCamera(45,1,.1,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x554466,.95));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(4,12,8);scene.add(sun);
+let az=0,el=.3,dist=16;
+function place(){const t=new THREE.Vector3(0,CFG.H/2-.5,0);cam.position.set(dist*Math.sin(az)*Math.cos(el),t.y+dist*Math.sin(el),dist*Math.cos(az)*Math.cos(el));cam.lookAt(t)}
+function resize(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);
+let drag=null;const cv=$('#c');
+cv.onpointerdown=e=>drag=[e.clientX,e.clientY];addEventListener('pointerup',()=>drag=null);
+addEventListener('pointermove',e=>{if(!drag)return;az-=(e.clientX-drag[0])*.008;el=Math.max(.02,Math.min(1.3,el+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY]});
+cv.onwheel=e=>{dist=Math.max(6,Math.min(40,dist+e.deltaY*.02))};
+
+/* ============ swappable materials / textures ============ */
+function furCanvas(){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,128,128);
+ for(let i=0;i<2500;i++){const g=205+Math.random()*50|0;x.fillStyle=`rgb(${g},${g},${g})`;x.fillRect(Math.random()*128,Math.random()*128,2,2)}return c}
+let furTex=new THREE.CanvasTexture(furCanvas());
+const mats={cab:new THREE.MeshStandardMaterial({color:0xff5fa2,roughness:.5}),floor:new THREE.MeshStandardMaterial({color:0x4b3b7a,roughness:.8})};
+function setTex(slot,url){new THREE.TextureLoader().load(url,t=>{t.encoding=THREE.sRGBEncoding;t.wrapS=t.wrapT=THREE.RepeatWrapping;
+ if(slot==='fur'){furTex=t;spawn()}else{mats[slot].map=t;mats[slot].color.set(0xffffff);mats[slot].needsUpdate=true}})}
+
+/* ============ doll types (add GLB models here) ============ */
+function teddy(){const g=new THREE.Group();
+ const m=new THREE.MeshStandardMaterial({color:CFG.rainbow?new THREE.Color().setHSL(Math.random(),.55,.65):CFG.furColor,roughness:1,metalness:0,map:furTex});
+ const a=(r,x,y,z)=>{const s=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),m);s.position.set(x,y,z);g.add(s)};
+ a(.34,0,-.14,0);a(.27,0,.28,0);a(.1,-.2,.5,0);a(.1,.2,.5,0);a(.1,0,.24,.24);a(.12,-.3,-.05,.12);a(.12,.3,-.05,.12);a(.13,-.18,-.4,.1);a(.13,.18,-.4,.1);
+ return g}
+const types=[{name:'Teddy',make:teddy}];
+function addModel(name,root){const box=new THREE.Box3().setFromObject(root),sz=box.getSize(new THREE.Vector3()),c=box.getCenter(new THREE.Vector3());
+ const k=1/Math.max(sz.x,sz.y,sz.z);
+ types.push({name,make:()=>{const r=root.clone(true);if(CFG.softMat)r.traverse(o=>{if(o.isMesh){o.material=o.material.clone();o.material.roughness=1;o.material.metalness=0}});
+  const w=new THREE.Group();r.position.copy(c).multiplyScalar(-1);const p=new THREE.Group();p.add(r);p.scale.setScalar(k);w.add(p);return w}});
+ msg('Added doll: '+name);spawn()}
+const gl=new THREE.GLTFLoader();
+CFG.modelUrls.forEach(u=>gl.load(u,g=>addModel(u.split('/').pop(),g.scene)));
+
+/* ============ machine + dolls ============ */
+let world,dolls=[],hole={x:0,z:0,r:1},claw,topY,restY,minY,prizes=0,plays=0,strongNow=false;
+function box(w,h,d,m,x,y,z){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);world.add(o);return o}
+function build(){
+ if(world)scene.remove(world);world=new THREE.Group();scene.add(world);
+ const{W,D,H}=CFG;hole={x:W/2-.9,z:D/2-.9,r:.6+.4*CFG.dollSize};
+ const sh=new THREE.Shape();sh.moveTo(-W/2,-D/2);sh.lineTo(W/2,-D/2);sh.lineTo(W/2,D/2);sh.lineTo(-W/2,D/2);sh.closePath();
+ const h=new THREE.Path();h.absarc(hole.x,-hole.z,hole.r,0,Math.PI*2,true);sh.holes.push(h);
+ const g=new THREE.ExtrudeGeometry(sh,{depth:.3,bevelEnabled:false});g.rotateX(-Math.PI/2);
+ const fl=new THREE.Mesh(g,mats.floor);fl.position.y=-.3;world.add(fl);
+ box(W+.5,1.6,D+.5,mats.cab,0,-1.1,0);box(W+.5,.5,D+.5,mats.cab,0,H+.25,0);
+ [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a,b])=>box(.25,H,.25,mats.cab,a*(W/2+.1),H/2,b*(D/2+.1)));
+ const gm=new THREE.Mesh(new THREE.BoxGeometry(W,H,D),new THREE.MeshPhysicalMaterial({color:0xaaddff,transparent:true,opacity:.1,side:THREE.DoubleSide,depthWrite:false}));gm.position.y=H/2;world.add(gm);
+ /* claw */
+ topY=H-.2;restY=H-1.3;minY=1.05;
+ const cg=new THREE.Group(),mm=new THREE.MeshStandardMaterial({color:0xcccccc,metalness:.6,roughness:.4});
+ const head=new THREE.Mesh(new THREE.CylinderGeometry(.25,.25,.25,16),mm);cg.add(head);
+ const prongs=[0,1,2].map(i=>{const y=new THREE.Group();y.rotation.y=i*2.094;const p=new THREE.Group();p.position.x=.2;y.add(p);
+  const arm=new THREE.Mesh(new THREE.CylinderGeometry(.05,.04,1,8),mm);arm.position.y=-.5;p.add(arm);cg.add(y);return p});
+ const cable=new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,1,6),mm);world.add(cable);world.add(cg);
+ claw={x:0,z:0,y:restY,open:1,st:'idle',t:0,held:null,slipAt:null,cg,prongs,cable,head,mm};
+ place();spawn();
+}
+function spawn(){
+ dolls.forEach(b=>world.remove(b.n));dolls=[];const{W,D}=CFG;
+ for(let i=0;i<CFG.dollCount;i++){const t=types[Math.random()*types.length|0],n=new THREE.Group(),m=t.make();n.add(m);world.add(n);
+  const r=.42*CFG.dollSize;let x,z;do{x=(Math.random()-.5)*(W-1);z=(Math.random()-.5)*(D-1)}while(Math.hypot(x-hole.x,z-hole.z)<hole.r+.5);
+  n.scale.setScalar(CFG.dollSize);n.rotation.y=Math.random()*6;
+  dolls.push({n,name:t.name,p:new THREE.Vector3(x,r+i*.4,z),v:new THREE.Vector3(),r,sq:0,sv:0,held:false})}}
+
+/* ============ game logic ============ */
+const key={};let msgT=0;
+function msg(t){$('#msg').textContent=t;msgT=2.5}
+function hud(){$('#hud').innerHTML=`🪙 Tokens: <b>${CFG.tokens}</b> (cost ${CFG.cost}/catch)<br>🧸 Prizes won: <b>${prizes}</b> · Plays: ${plays}`}
+function drop(){if(claw.st!=='idle')return;if(CFG.tokens<CFG.cost){msg('Insert coin! (C)');return}
+ CFG.tokens-=CFG.cost;plays++;save();
+ strongNow=CFG.strongMode==='everyN'?plays%CFG.strongEveryN===0:Math.random()<CFG.strongChance;
+ claw.mm.color.set(strongNow?0xff4040:0xcccccc);if(strongNow)msg('💪 STRONG CLAW!');
+ claw.st='drop'}
+function tipPos(){return claw.y-1}
+function step(dt){
+ const c=claw,sp=CFG.moveSpeed,lim=(a)=>CFG[a]/2-.5;
+ const mv=(tx,tz)=>{const dx=tx-c.x,dz=tz-c.z,d=Math.hypot(dx,dz),s=Math.min(d,sp*dt);if(d>1e-4){c.x+=dx/d*s;c.z+=dz/d*s}return d<.05};
+ if(c.st==='idle'){c.open=Math.min(1,c.open+dt*2);
+  c.x=Math.max(-lim('W'),Math.min(lim('W'),c.x+((key.r?1:0)-(key.l?1:0))*sp*dt));
+  c.z=Math.max(-lim('D'),Math.min(lim('D'),c.z+((key.d?1:0)-(key.u?1:0))*sp*dt))}
+ else if(c.st==='drop'){c.y-=CFG.dropSpeed*dt;if(c.y<=minY){c.y=minY;c.st='close';c.t=0}}
+ else if(c.st==='close'){c.t+=dt;c.open=Math.max(0,1-c.t/.7);if(c.t>.8){
+  let best=null,bd=9;dolls.forEach(b=>{if(b.held)return;const d=Math.hypot(b.p.x-c.x,b.p.z-c.z);if(d<b.r+.55&&b.p.y+b.r>tipPos()&&d<bd){bd=d;best=b}});
+  if(best&&Math.random()<(strongNow?CFG.gripStrong:CFG.gripWeak)){c.held=best;best.held=true;c.slipAt=(!strongNow&&Math.random()<CFG.slipChance)?restY*(.4+Math.random()*.5):null}
+  else if(best)msg('Slipped!');
+  c.st='lift'}}
+ else if(c.st==='lift'){c.y+=CFG.dropSpeed*dt;if(c.held&&c.slipAt&&c.y>c.slipAt){release();msg('Dropped it!')}if(c.y>=restY){c.y=restY;c.st='ret'}}
+ else if(c.st==='ret'){if(mv(hole.x,hole.z)){c.st='rel';c.t=0;release()}}
+ else if(c.st==='rel'){c.t+=dt;c.open=Math.min(1,c.t/.5);if(c.t>1)c.st='idle'}
+ if(c.held){c.held.p.set(c.x,c.y-.9,c.z);c.held.v.set(0,0,0);c.held.sq=.12*CFG.softness}
+ c.cg.position.set(c.x,c.y,c.z);c.prongs.forEach(p=>p.rotation.z=-.3+.9*c.open);
+ const L=topY-c.y;c.cable.position.set(c.x,c.y+L/2,c.z);c.cable.scale.y=L;
+}
+function release(){const c=claw;if(c.held){c.held.held=false;c.held=null}}
+function physics(dt){
+ const hw=CFG.W/2,hd=CFG.D/2,F=CFG.softness;
+ for(const b of dolls){if(b.held)continue;b.v.y-=CFG.gravity*dt;b.p.addScaledVector(b.v,dt);
+  const inH=Math.hypot(b.p.x-hole.x,b.p.z-hole.z)<hole.r-b.r*.2;
+  if(!inH&&b.p.y<b.r){if(b.v.y<-1)b.sv-=b.v.y*F*.8;b.p.y=b.r;b.v.y*=-.15;b.v.x*=.92;b.v.z*=.92}
+  if(b.p.x>hw-b.r){b.p.x=hw-b.r;b.v.x*=-.3}if(b.p.x<-hw+b.r){b.p.x=-hw+b.r;b.v.x*=-.3}
+  if(b.p.z>hd-b.r){b.p.z=hd-b.r;b.v.z*=-.3}if(b.p.z<-hd+b.r){b.p.z=-hd+b.r;b.v.z*=-.3}}
+ for(let i=0;i<dolls.length;i++)for(let j=i+1;j<dolls.length;j++){const a=dolls[i],b=dolls[j];if(a.held||b.held)continue;
+  const d=b.p.clone().sub(a.p),L=d.length(),m=a.r+b.r;if(L<m&&L>1e-4){d.divideScalar(L);const o=(m-L)*.5;a.p.addScaledVector(d,-o);b.p.addScaledVector(d,o);
+   const rv=b.v.clone().sub(a.v).dot(d);if(rv<0){const im=rv*.5*(1+.25);a.v.addScaledVector(d,im);b.v.addScaledVector(d,-im);a.sv+=-rv*F*.3;b.sv+=-rv*F*.3}}}
+ for(let i=dolls.length-1;i>=0;i--){const b=dolls[i];
+  if(b.p.y<-.9){world.remove(b.n);dolls.splice(i,1);prizes++;msg('🎉 You got a '+b.name+'!')}}
+ for(const b of dolls){b.sv+=(-70*b.sq-7*b.sv)*dt;b.sq=Math.max(-.3,Math.min(.4,b.sq+b.sv*dt));
+  const s=CFG.dollSize;b.n.scale.set(s*(1+b.sq*.5),s*(1-b.sq),s*(1+b.sq*.5));b.n.position.copy(b.p);b.n.rotation.z=b.held?.15:b.v.x*.04}}
+let last=performance.now();
+function loop(now){const dt=Math.min((now-last)/1000,.033);last=now;step(dt);physics(dt);place();
+ if(msgT>0&&(msgT-=dt)<=0)$('#msg').textContent='';hud();R.render(scene,cam);requestAnimationFrame(loop)}
+
+/* ============ input ============ */
+const map={ArrowLeft:'l',a:'l',ArrowRight:'r',d:'r',ArrowUp:'u',w:'u',ArrowDown:'d',s:'d'};
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;const k=map[e.key];if(k){key[k]=1;e.preventDefault()}
+ if(e.code==='Space'){drop();e.preventDefault()}if(e.key==='c')addCoin();if(e.key==='`')$('#con').classList.toggle('on')});
+addEventListener('keyup',e=>{const k=map[e.key];if(k)key[k]=0});
+document.querySelectorAll('[data-k]').forEach(b=>{const k=b.dataset.k;b.onpointerdown=()=>key[k]=1;b.onpointerup=b.onpointerleave=()=>key[k]=0});
+function addCoin(){CFG.tokens++;save()}
+$('#drop').onclick=drop;$('#coin').onclick=addCoin;$('#tg').onclick=()=>$('#con').classList.toggle('on');
+
+/* ============ console ============ */
+function ui(){const p=$('#con');p.innerHTML='<b>Console</b> <small>(press ` to hide)</small>';
+ const add=h=>{const d=document.createElement('div');d.innerHTML=h;p.appendChild(d);return d};
+ S.forEach(([k,l,mn,mx,st,live])=>{const d=add(`<label>${l}: <b>${CFG[k]}</b></label><input type=range min=${mn} max=${mx} step=${st} value=${CFG[k]}>`);
+  const i=d.querySelector('input'),b=d.querySelector('b');i.oninput=()=>{CFG[k]=+i.value;b.textContent=i.value;if(live){save()}};
+  i.onchange=()=>{CFG[k]=+i.value;save();if(!live)build()}});
+ add('<label>Strong claw mode</label><select id=sm><option value=random>Random chance</option><option value=everyN>Every N catches</option></select>').querySelector('select').onchange=function(){CFG.strongMode=this.value;save()};
+ $('#sm').value=CFG.strongMode;
+ add(`<label>Fur color <input type=color value="${CFG.furColor}" id=fc></label><label><input type=checkbox id=rb ${CFG.rainbow?'checked':''}> Random doll colors</label><label><input type=checkbox id=sf ${CFG.softMat?'checked':''}> Force soft (non-shiny) material on models</label>`);
+ $('#fc').onchange=e=>{CFG.furColor=e.target.value;save();spawn()};$('#rb').onchange=e=>{CFG.rainbow=e.target.checked;save();spawn()};$('#sf').onchange=e=>{CFG.softMat=e.target.checked;save()};
+ add('<h4>Add doll model (.glb)</h4><input type=file accept=".glb">').querySelector('input').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  gl.parse(await f.arrayBuffer(),'',g=>addModel(f.name,g.scene),()=>msg('Could not read model'))};
+ add('<h4>Swap texture</h4><select id=ts><option value=fur>Doll fur</option><option value=cab>Cabinet</option><option value=floor>Floor</option></select><input type=file accept="image/*">').querySelector('input').onchange=e=>{const f=e.target.files[0];if(!f)return;
+  const r=new FileReader();r.onload=()=>setTex($('#ts').value,r.result);r.readAsDataURL(f)};
+ add('<h4>Actions</h4>').innerHTML+='<button id=rs>Restock dolls</button> <button id=rd>Reset defaults</button>';
+ $('#rs').onclick=spawn;$('#rd').onclick=()=>{CFG=Object.assign({},DEF);save();ui();build()}}
+resize();build();ui();requestAnimationFrame(loop);
+</script></body></html>
